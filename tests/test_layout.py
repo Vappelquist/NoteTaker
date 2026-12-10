@@ -38,3 +38,20 @@ def test_offscreen_geometry_rejected():
     assert not geometry_on_screen("400x600+2500+100", 1920, 1080)  # 2nd monitor gone
     assert not geometry_on_screen("400x600+-900+100", 1920, 1080)
     assert not geometry_on_screen("garbage", 1920, 1080)
+
+
+def test_geometry_on_second_monitor_accepted():
+    # virtual desktop: primary 1920x1080 at 0,0 plus a monitor to the left and right
+    assert geometry_on_screen("400x600+2500+100", 3840, 1080, origin=(0, 0))
+    assert geometry_on_screen("400x600+-1500+0", 5760, 1080, origin=(-1920, 0))
+    assert not geometry_on_screen("400x600+-1500+0", 1920, 1080)
+
+
+def test_damaged_geometry_rejected_without_crash():
+    for bad in (123, "400x600--5+0", "x", None, "400x600+10"):
+        assert not geometry_on_screen(bad, 1920, 1080)
+
+
+def test_title_bar_must_be_on_screen():
+    assert not geometry_on_screen("400x600+100+-540", 1920, 1080)
+    assert not geometry_on_screen("400x600+100+1060", 1920, 1080)

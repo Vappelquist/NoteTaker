@@ -45,16 +45,25 @@ def lit_bars(level: float, n: int = 16) -> int:
     return round(_clamp(level * 4, 0.0, 1.0) * n)
 
 
-_GEOM = re.compile(r"^(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)$")
+_GEOM = re.compile(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$")
+TITLE_BAR_H = 30
 
 
-def geometry_on_screen(geometry: str, screen_w: int, screen_h: int) -> bool:
-    """True if at least 100x50 px of a Tk 'WxH+X+Y' window would be on the screen."""
-    m = _GEOM.match(geometry or "")
+def geometry_on_screen(geometry, screen_w: int, screen_h: int, origin: tuple[int, int] = (0, 0)) -> bool:
+    """True if a Tk 'WxH+X+Y' geometry is safe to restore on the desktop.
+
+    The desktop is screen_w x screen_h starting at origin (on Windows, the virtual
+    screen spanning all monitors). At least 100 px of the window's width must be
+    visible and its title bar must be on the desktop, so it can be dragged back.
+    Anything malformed is rejected.
+    """
+    if not isinstance(geometry, str):
+        return False
+    m = _GEOM.match(geometry)
     if not m:
         return False
-    w, h = int(m.group(1)), int(m.group(2))
-    x, y = int(m.group(3).replace("+-", "-").lstrip("+")), int(m.group(4).replace("+-", "-").lstrip("+"))
-    visible_w = min(x + w, screen_w) - max(x, 0)
-    visible_h = min(y + h, screen_h) - max(y, 0)
-    return visible_w >= 100 and visible_h >= 50
+    w, h, x, y = (int(g) for g in m.groups())
+    ox, oy = origin
+    visible_w = min(x + w, ox + screen_w) - max(x, ox)
+    title_on_screen = oy <= y <= oy + screen_h - TITLE_BAR_H
+    return visible_w >= 100 and h >= 50 and title_on_screen

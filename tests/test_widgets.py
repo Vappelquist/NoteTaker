@@ -120,3 +120,12 @@ def test_relayout_respects_display_scaling(tk_root, monkeypatch, tmp_path):
     tk_root.update_idletasks()
     assert lay.mode == "wide" and lay.left_width == 400
     assert int(app.button["width"]) >= round((74 + 24) * lay.scale * 1.25) - 1
+
+
+def test_round_button_caption_follows_state(tk_root):
+    b = RoundButton(tk_root, command=lambda: None)
+    assert b.caption == "Start"
+    b.set_state("recording")
+    assert b.caption == "Stop"
+    b.set_state("busy")
+    assert b.caption == "Saving…"

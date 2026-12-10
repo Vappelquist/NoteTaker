@@ -45,7 +45,7 @@ class App:
         self.ui = root.winfo_fpixels("1i") / 96.0  # display scaling (1.25 at 125%)
         root.minsize(self.px(MIN_W), self.px(MIN_H))
         geom = self.settings.window_geometry
-        if geom and geometry_on_screen(geom, root.winfo_screenwidth(), root.winfo_screenheight()):
+        if geometry_on_screen(geom, *_desktop_bounds(root)):
             root.geometry(geom)
         else:
             root.geometry(f"{self.px(DEFAULT_W)}x{self.px(DEFAULT_H)}")
@@ -378,6 +378,20 @@ class App:
             return
         self._save_geometry()
         self.root.destroy()
+
+
+def _desktop_bounds(root: tk.Tk) -> tuple[int, int, tuple[int, int]]:
+    """Width, height and origin of the whole desktop (all monitors on Windows)."""
+    try:
+        import ctypes
+
+        m = ctypes.windll.user32.GetSystemMetrics  # SM_X/Y/CX/CYVIRTUALSCREEN
+        w, h = m(78), m(79)
+        if w > 0 and h > 0:
+            return w, h, (m(76), m(77))
+    except Exception:
+        pass
+    return root.winfo_screenwidth(), root.winfo_screenheight(), (0, 0)
 
 
 def _enable_sharp_scaling() -> None:

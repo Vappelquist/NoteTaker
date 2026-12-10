@@ -105,13 +105,17 @@ class RoundButton(tk.Canvas):
     """Big round record/stop button. States: idle (●), recording (■, pulsing glow), busy (grey)."""
 
     BASE_D = 74
+    CAPTIONS = {"idle": "Start", "recording": "Stop", "busy": "Saving…"}
 
     def __init__(self, master, command: Callable[[], None]):
         self._scale = 1.0
         self._d = self.BASE_D
         self._pad = 12
+        self._font = tkfont.Font(family=FONT, size=-13, weight="bold")
         size = self._d + 2 * self._pad
-        super().__init__(master, width=size, height=size, bg=PALETTE["bg"], highlightthickness=0, cursor="hand2")
+        super().__init__(
+            master, width=size, height=size + self._caption_h(), bg=PALETTE["bg"], highlightthickness=0, cursor="hand2"
+        )
         self._command = command
         self._state = "idle"
         self._hover = False
@@ -126,6 +130,13 @@ class RoundButton(tk.Canvas):
     @property
     def state(self) -> str:
         return self._state
+
+    @property
+    def caption(self) -> str:
+        return self.CAPTIONS[self._state]
+
+    def _caption_h(self) -> int:
+        return round(self._font.metrics("linespace") * 1.4)
 
     def set_state(self, state: str) -> None:
         if state not in ("idle", "recording", "busy"):
@@ -144,8 +155,9 @@ class RoundButton(tk.Canvas):
         self._scale = scale
         self._d = round(self.BASE_D * scale)
         self._pad = round(12 * scale)
+        self._font.configure(size=-round(13 * scale))
         size = self._d + 2 * self._pad
-        self.config(width=size, height=size)
+        self.config(width=size, height=size + self._caption_h())
         self._draw()
 
     def _set_hover(self, on: bool) -> None:
@@ -202,6 +214,8 @@ class RoundButton(tk.Canvas):
             for dx in (-2.5, 0, 2.5):
                 x = c + dx * r * 1.6
                 self.create_oval(x - r, c - r, x + r, c + r, fill=p["text"], width=0)
+        label_color = p["hint"] if self._state == "busy" else p["label"]
+        self.create_text(c, 2 * pad + d + self._caption_h() / 2, text=self.caption, fill=label_color, font=self._font)
 
     def _rounded_rect(self, x1, y1, x2, y2, r, **kw):
         pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
