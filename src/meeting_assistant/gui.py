@@ -6,20 +6,25 @@ import os
 import queue
 import shutil
 import threading
+import time
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .config import Settings, load_settings, save_settings
+from .layout import MIN_H, MIN_W, Layout, compute_layout, geometry_on_screen
 from .recorder import MicSource, list_input_devices
 from .session import RecordingSession, recover
 from .store import find_recoverable
 from .transcriber import MODEL_SIZES, WhisperTranscriber
 from .transcript import format_timestamp
+from .widgets import FONT, PALETTE, LevelMeter, RoundButton, TimerDisplay, apply_dark_theme
 
 DEFAULT_MIC = "(system default)"
 LANGUAGES = {"sv": "Swedish", "en": "English", "auto": "Auto-detect (mixed)"}
 SILENT_WARN_S = 60
 LOW_DISK_BYTES = 500 * 1024 * 1024
+DEFAULT_GEOMETRY = "380x560"
 
 
 class App:
@@ -33,48 +38,139 @@ class App:
         self._done_shown = False
         self._ui_queue: queue.Queue = queue.Queue()  # status messages from worker threads
         self._closing = False
+        self._layout: Layout | None = None
+        self._relayout_job = None
 
         root.title("Meeting Assistant")
-        root.resizable(False, False)
+        root.minsize(MIN_W, MIN_H)
+        geom = self.settings.window_geometry
+        if geom and geometry_on_screen(geom, root.winfo_screenwidth(), root.winfo_screenheight()):
+            root.geometry(geom)
+        else:
+            root.geometry(DEFAULT_GEOMETRY)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        apply_dark_theme(root)
         self._build_menu()
+        self._build_view()
 
-        f = ttk.Frame(root, padding=14)
-        f.grid()
-        ttk.Label(f, text="Title:").grid(row=0, column=0, sticky="w")
+        root.bind("<Configure>", self._on_configure)
+        self.relayout(*self._window_size())
+        self._load_model_async()
+        root.after(300, self._offer_recovery)
+        root.after(150, self._tick)
+
+    # --- view ------------------------------------------------------------------------
+    def _build_view(self):
+        root = self.root
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
+
+        strip = ttk.Frame(root, style="Strip.TFrame", padding=(14, 6))
+        strip.grid(row=0, column=0, sticky="we")
+        ttk.Label(strip, text="MEETING ASSISTANT", style="Strip.TLabel").pack(side="left")
+        gear = ttk.Label(strip, text="⚙", style="Gear.TLabel", cursor="hand2")
+        gear.pack(side="right")
+        gear.bind("<Button-1>", lambda e: self.settings_menu.tk_popup(e.x_root, e.y_root))
+        self.gear = gear
+
+        body = ttk.Frame(root, padding=(22, 16, 22, 16))
+        body.grid(row=1, column=0, sticky="nsew")
+        self.body = body
+
+        # title + mic
+        self.fields = ttk.Frame(body)
+        ttk.Label(self.fields, text="TITLE", style="Field.TLabel").pack(anchor="w")
         self.title_var = tk.StringVar()
-        self.title_entry = ttk.Entry(f, textvariable=self.title_var, width=34)
-        self.title_entry.grid(row=0, column=1, columnspan=2, sticky="we", pady=2)
-
-        ttk.Label(f, text="Mic:").grid(row=1, column=0, sticky="w")
+        self.title_entry = ttk.Entry(self.fields, textvariable=self.title_var, font=(FONT, 11))
+        self.title_entry.pack(fill="x", pady=(3, 12))
+        ttk.Label(self.fields, text="MICROPHONE", style="Field.TLabel").pack(anchor="w")
         self.mic_var = tk.StringVar()
-        self.mic_box = ttk.Combobox(f, textvariable=self.mic_var, state="readonly", width=32)
-        self.mic_box.grid(row=1, column=1, columnspan=2, sticky="we", pady=2)
+        self.mic_box = ttk.Combobox(self.fields, textvariable=self.mic_var, state="readonly", font=(FONT, 11))
+        self.mic_box.pack(fill="x", pady=(3, 0))
         self.mic_box.bind("<Button-1>", lambda e: self._refresh_mics())
         self._refresh_mics()
 
-        self.rec_label = ttk.Label(f, text="Ready", font=("Segoe UI", 16, "bold"))
-        self.rec_label.grid(row=2, column=0, columnspan=2, sticky="w", pady=(12, 4))
-        self.meter = tk.Canvas(f, width=110, height=14, highlightthickness=1, highlightbackground="#bbb")
-        self.meter.grid(row=2, column=2, sticky="e", pady=(12, 4))
-        self.meter_bar = self.meter.create_rectangle(0, 0, 0, 14, fill="#3a3", width=0)
+        # recorder: timer, meter, button (centred, grows with the window)
+        self.rec = ttk.Frame(body)
+        self.rec.columnconfigure(0, weight=1)
+        self.rec.rowconfigure(0, weight=1)
+        self.rec.rowconfigure(4, weight=1)
+        self.timer = TimerDisplay(self.rec)
+        self.timer.grid(row=1, column=0, pady=(0, 6))
+        self.meter = LevelMeter(self.rec)
+        self.meter.grid(row=2, column=0, pady=(4, 18))
+        self.button = RoundButton(self.rec, command=self.toggle)
+        self.button.grid(row=3, column=0)
 
-        self.button = ttk.Button(f, text="Start recording", command=self.toggle)
-        self.button.grid(row=3, column=0, columnspan=3, sticky="we", ipady=6, pady=4)
-        ttk.Label(f, text="Keep the laptop lid open while recording.", foreground="#666").grid(
-            row=4, column=0, columnspan=3, sticky="w"
+        # status + hint
+        self.info = ttk.Frame(body)
+        self.status = ttk.Label(self.info, text="", style="Status.TLabel", justify="center", anchor="center")
+        self.status.pack(fill="x")
+        self.hint = ttk.Label(
+            self.info, text="Keep the laptop lid open while recording", style="Hint.TLabel", anchor="center"
         )
-        self.status = ttk.Label(f, text="", wraplength=300, justify="left")
-        self.status.grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.hint.pack(fill="x", pady=(4, 0))
 
-        self._load_model_async()
-        root.after(300, self._offer_recovery)
-        root.after(200, self._tick)
+    def _window_size(self) -> tuple[int, int]:
+        self.root.update_idletasks()
+        return self.root.winfo_width(), self.root.winfo_height()
+
+    def _on_configure(self, event):
+        if event.widget is not self.root:
+            return
+        if self._relayout_job is not None:
+            self.root.after_cancel(self._relayout_job)
+        self._relayout_job = self.root.after(30, lambda: self.relayout(event.width, event.height))
+
+    def relayout(self, width: int, height: int) -> Layout:
+        self._relayout_job = None
+        lay = compute_layout(width, height)
+        if self._layout is None or lay.mode != self._layout.mode:
+            for w in (self.fields, self.rec, self.info):
+                w.grid_forget()
+            b = self.body
+            for i in range(3):
+                b.columnconfigure(i, weight=0, minsize=0)
+                b.rowconfigure(i, weight=0)
+            if lay.mode == "narrow":
+                b.columnconfigure(0, weight=1)
+                b.rowconfigure(1, weight=1)
+                self.fields.grid(row=0, column=0, sticky="we")
+                self.rec.grid(row=1, column=0, sticky="nsew", pady=(8, 8))
+                self.info.grid(row=2, column=0, sticky="we")
+                self.status.configure(justify="center", anchor="center")
+                self.hint.configure(anchor="center")
+            else:
+                b.columnconfigure(0, weight=2)
+                b.columnconfigure(1, minsize=28)  # gutter
+                b.columnconfigure(2, weight=3)
+                b.rowconfigure(1, weight=1)
+                self.fields.grid(row=0, column=0, sticky="nwe")
+                self.info.grid(row=1, column=0, sticky="swe")
+                self.rec.grid(row=0, column=2, rowspan=2, sticky="nsew")
+                self.status.configure(justify="left", anchor="w")
+                self.hint.configure(anchor="w")
+        self.button.set_scale(lay.scale)
+        self.timer.set_scale(lay.scale)
+        self.meter.set_scale(lay.scale)
+        info_w = (lay.left_width if lay.mode == "wide" else width) - 44
+        self.status.configure(wraplength=max(200, info_w))
+        self._layout = lay
+        return lay
 
     # --- menu / settings -----------------------------------------------------------
     def _build_menu(self):
-        bar = tk.Menu(self.root)
-        m = tk.Menu(bar, tearoff=False)
+        p = PALETTE
+        m = tk.Menu(
+            self.root,
+            tearoff=False,
+            bg=p["field"],
+            fg=p["text"],
+            activebackground=p["unlit"],
+            activeforeground=p["text"],
+            selectcolor=p["green"],
+            font=(FONT, 10),
+        )
         m.add_command(label="Open meetings folder", command=self.open_folder)
         m.add_command(label="Choose meetings folder…", command=self.choose_folder)
         m.add_separator()
@@ -86,8 +182,6 @@ class App:
         for size in MODEL_SIZES:
             note = {"small": " (fast)", "medium": "", "large": " (best, slow on laptops)"}[size]
             m.add_radiobutton(label=f"Model: {size}{note}", variable=self.size_var, value=size, command=self.on_model_change)
-        bar.add_cascade(label="Settings", menu=m)
-        self.root.config(menu=bar)
         self.settings_menu = m
 
     def _refresh_mics(self):
@@ -103,8 +197,6 @@ class App:
     def choose_folder(self):
         d = filedialog.askdirectory(initialdir=str(self.settings.meetings_dir), title="Meetings folder")
         if d:
-            from pathlib import Path
-
             self.settings.meetings_dir = Path(d)
             save_settings(self.settings)
             self.set_status(f"Meetings will be saved in {d}")
@@ -160,11 +252,11 @@ class App:
         self._done_shown = False
         self.title_entry.state(["disabled"])
         self.mic_box.state(["disabled"])
-        self.button.config(text="Stop")
+        self.button.set_state("recording")
 
     def stop(self):
         s = self.session
-        self.button.state(["disabled"])
+        self.button.set_state("busy")
         threading.Thread(target=s.stop, name="stopper", daemon=True).start()
 
     # --- polling ----------------------------------------------------------------------
@@ -179,18 +271,19 @@ class App:
             if self.session.state == "done":
                 self.root.destroy()
                 return
-            self.rec_label.config(text="Saving… (finishing the transcript)")
-            self.root.after(200, self._tick)
+            self.timer.set("Saving…", False)
+            self.root.after(150, self._tick)
             return
         s = self.session
         if s is not None:
             if s.state == "recording":
-                self.rec_label.config(text=f"● REC  {format_timestamp(s.elapsed_s)}", foreground="#c00")
-                self._draw_level(s.level)
+                self.timer.set(format_timestamp(s.elapsed_s), True)
+                self.meter.set_level(s.level)
                 self._check_warnings(s)
             elif s.state == "finishing":
-                self.rec_label.config(text="Finishing…", foreground="#000")
-                self._draw_level(0)
+                self.timer.set("Finishing…", False)
+                self.meter.set_level(0)
+                self.button.set_state("busy")
                 self.set_status(f"Transcribing the last part… {s.pending_chunks} part(s) left")
             elif s.state == "done" and not self._done_shown:
                 self._done_shown = True
@@ -200,13 +293,13 @@ class App:
                 self.set_status(
                     f"Transcribed up to {format_timestamp(until)}" if until else "Transcription starts after ~20 s"
                 )
-        self.root.after(200, self._tick)
+        self.root.after(150, self._tick)
 
     def _finished(self, s: RecordingSession):
         m = s.meeting
-        self.rec_label.config(text="Ready", foreground="#000")
-        self.button.config(text="Start recording")
-        self.button.state(["!disabled"])
+        self.timer.set("Ready", False)
+        self.meter.set_level(0)
+        self.button.set_state("idle")
         self.title_entry.state(["!disabled"])
         self.mic_box.state(["!disabled"])
         self.title_var.set("")
@@ -218,13 +311,7 @@ class App:
         else:
             self.set_status(f"Saved audio, but transcription failed: {m.error}", error=True)
 
-    def _draw_level(self, level: float):
-        w = int(110 * min(1.0, level * 4))  # speech RMS is ~0.05-0.25
-        self.meter.coords(self.meter_bar, 0, 0, w, 14)
-
     def _check_warnings(self, s: RecordingSession):
-        import time
-
         if s.level < 0.002:
             self._quiet_since = self._quiet_since or time.monotonic()
         else:
@@ -243,7 +330,7 @@ class App:
 
     # --- status ------------------------------------------------------------------------
     def set_status(self, text: str, error: bool = False):
-        self.status.config(text=text, foreground="#c00" if error else "#333")
+        self.status.config(text=text, style="Error.TLabel" if error else "Status.TLabel")
 
     def set_status_threadsafe(self, text: str, error: bool = False):
         # Never touch Tk from other threads (it can deadlock); _tick shows these.
@@ -263,6 +350,14 @@ class App:
 
                 threading.Thread(target=run, name="recover", daemon=True).start()
 
+    def _save_geometry(self):
+        try:
+            if self.root.state() == "normal":
+                self.settings.window_geometry = self.root.geometry()
+                save_settings(self.settings)
+        except (tk.TclError, OSError):
+            pass
+
     def on_close(self):
         s = self.session
         if s and s.state in ("recording", "finishing"):
@@ -270,11 +365,13 @@ class App:
                 return
             # Stop on a worker thread and keep the window responsive; _tick closes it
             # once the transcript is saved.
+            self._save_geometry()
             self._closing = True
-            self.button.state(["disabled"])
+            self.button.set_state("busy")
             if s.state == "recording":
                 threading.Thread(target=s.stop, name="stopper", daemon=True).start()
             return
+        self._save_geometry()
         self.root.destroy()
 
 
