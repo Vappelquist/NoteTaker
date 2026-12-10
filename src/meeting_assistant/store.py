@@ -7,11 +7,12 @@ notes live next to it.
 from __future__ import annotations
 
 import json
-import os
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+
+from .fileutil import write_text_atomic
 
 STATUSES = ("recording", "transcribing", "ready", "failed")
 DEFAULT_TITLE = "Meeting"
@@ -38,9 +39,7 @@ def _safe_name(title: str) -> str:
 
 
 def _write_json_atomic(path: Path, data: dict) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    write_text_atomic(path, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def _write_meta(m: Meeting) -> None:
@@ -141,7 +140,16 @@ def read_notes(m: Meeting) -> str | None:
 
 def save_notes(m: Meeting, markdown: str) -> Path:
     p = m.path / "notes.md"
-    tmp = p.with_suffix(".md.tmp")
-    tmp.write_text(markdown, encoding="utf-8")
-    os.replace(tmp, p)
+    write_text_atomic(p, markdown)
     return p
+
+
+def find_recoverable(root: Path) -> list[Meeting]:
+    """Meetings worth offering to finish: interrupted ones, and failed ones that have audio."""
+    out = []
+    for m in list_meetings(root):
+        wav = m.path / "audio.wav"
+        has_audio = wav.exists() and wav.stat().st_size > 44
+        if m.status in ("recording", "transcribing") or (m.status == "failed" and has_audio):
+            out.append(m)
+    return out

@@ -51,37 +51,45 @@ class WhisperTranscriber:
         return self.repo.split("/")[-1]
 
     def load(self) -> None:
-        """Load (and on first use, download) the model. Safe to call more than once."""
-        with self._lock:
-            if self._model is not None:
-                return
-            import ctranslate2
-            from faster_whisper import WhisperModel
+        """Load (and on first use, download) the model. Safe to call more than once.
 
-            repo = self.repo
-            self._on_progress(f"Loading speech model ({self.model_name})… first time downloads it")
-            global _cuda_usable
-            if _cuda_usable is not False and ctranslate2.get_cuda_device_count() > 0:
-                try:
-                    model = WhisperModel(repo, device="cuda", compute_type="float16")
-                    # CUDA libraries (cuBLAS/cuDNN) are loaded lazily on the first
-                    # encode, so run one tiny real pass before trusting the GPU.
-                    segs, _ = model.transcribe(
-                        np.zeros(16000, np.float32), vad_filter=False, language="sv", max_new_tokens=1
-                    )
-                    list(segs)
-                    self._model = model
-                    self.device = "cuda"
-                    _cuda_usable = True
-                except Exception:  # CUDA libraries missing or broken: fall back to CPU
-                    # Never retry in this process: a second attempt after a failed
-                    # cuBLAS load hangs inside ctranslate2 (seen on Windows).
-                    _cuda_usable = False
-                    self._model = None
+        on_progress is always called without holding the lock: the GUI forwards it
+        to the Tk thread, which may itself be waiting on a transcription.
+        """
+        if self._model is not None:
+            return
+        self._on_progress(f"Loading speech model ({self.model_name})… first time downloads it")
+        with self._lock:
             if self._model is None:
-                self._model = WhisperModel(repo, device="cpu", compute_type="int8")
-                self.device = "cpu"
-            self._on_progress(f"Speech model ready ({self.model_name}, {self.device})")
+                self._load_locked()
+        self._on_progress(f"Speech model ready ({self.model_name}, {self.device})")
+
+    def _load_locked(self) -> None:
+        import ctranslate2
+        from faster_whisper import WhisperModel
+
+        repo = self.repo
+        global _cuda_usable
+        if _cuda_usable is not False and ctranslate2.get_cuda_device_count() > 0:
+            try:
+                model = WhisperModel(repo, device="cuda", compute_type="float16")
+                # CUDA libraries (cuBLAS/cuDNN) are loaded lazily on the first
+                # encode, so run one tiny real pass before trusting the GPU.
+                segs, _ = model.transcribe(
+                    np.zeros(16000, np.float32), vad_filter=False, language="sv", max_new_tokens=1
+                )
+                list(segs)
+                self._model = model
+                self.device = "cuda"
+                _cuda_usable = True
+            except Exception:  # CUDA libraries missing or broken: fall back to CPU
+                # Never retry in this process: a second attempt after a failed
+                # cuBLAS load hangs inside ctranslate2 (seen on Windows).
+                _cuda_usable = False
+                self._model = None
+        if self._model is None:
+            self._model = WhisperModel(repo, device="cpu", compute_type="int8")
+            self.device = "cpu"
 
     def transcribe(self, audio: np.ndarray) -> list[Segment]:
         self.load()

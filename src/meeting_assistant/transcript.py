@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from .fileutil import write_text_atomic
 
 
 @dataclass(frozen=True)
@@ -22,9 +23,7 @@ def format_timestamp(seconds: float) -> str:
 
 
 def _replace_text(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    write_text_atomic(path, text)
 
 
 class TranscriptWriter:

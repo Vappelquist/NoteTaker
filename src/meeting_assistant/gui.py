@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import queue
 import shutil
 import threading
 import tkinter as tk
@@ -11,7 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from .config import Settings, load_settings, save_settings
 from .recorder import MicSource, list_input_devices
 from .session import RecordingSession, recover
-from .store import find_unfinished
+from .store import find_recoverable
 from .transcriber import MODEL_SIZES, WhisperTranscriber
 from .transcript import format_timestamp
 
@@ -30,6 +31,8 @@ class App:
         self._quiet_since: float | None = None
         self._status_override: tuple[str, str] | None = None
         self._done_shown = False
+        self._ui_queue: queue.Queue = queue.Queue()  # status messages from worker threads
+        self._closing = False
 
         root.title("Meeting Assistant")
         root.resizable(False, False)
@@ -166,6 +169,19 @@ class App:
 
     # --- polling ----------------------------------------------------------------------
     def _tick(self):
+        while True:
+            try:
+                text, error = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            self.set_status(text, error)
+        if self._closing:
+            if self.session.state == "done":
+                self.root.destroy()
+                return
+            self.rec_label.config(text="Saving… (finishing the transcript)")
+            self.root.after(200, self._tick)
+            return
         s = self.session
         if s is not None:
             if s.state == "recording":
@@ -230,15 +246,15 @@ class App:
         self.status.config(text=text, foreground="#c00" if error else "#333")
 
     def set_status_threadsafe(self, text: str, error: bool = False):
-        self.root.after(0, lambda: self.set_status(text, error))
+        # Never touch Tk from other threads (it can deadlock); _tick shows these.
+        self._ui_queue.put((text, error))
 
     # --- recovery / close ----------------------------------------------------------------
     def _offer_recovery(self):
-        for m in find_unfinished(self.settings.meetings_dir):
-            if messagebox.askyesno(
-                "Meeting Assistant", f"A meeting was interrupted:\n\n{m.id}\n\nFinish transcribing it now?"
-            ):
-                self.set_status(f"Finishing interrupted meeting {m.id}…")
+        for m in find_recoverable(self.settings.meetings_dir):
+            what = "could not be transcribed" if m.status == "failed" else "was interrupted"
+            if messagebox.askyesno("Meeting Assistant", f"A meeting {what}:\n\n{m.id}\n\nTranscribe it now?"):
+                self.set_status(f"Transcribing {m.id}…")
                 t = self.transcriber
 
                 def run(m=m):
@@ -252,9 +268,13 @@ class App:
         if s and s.state in ("recording", "finishing"):
             if not messagebox.askyesno("Meeting Assistant", "Stop the recording and close?\n\nThe meeting will be saved."):
                 return
-            self.rec_label.config(text="Saving…")
-            self.root.update()
-            s.stop()
+            # Stop on a worker thread and keep the window responsive; _tick closes it
+            # once the transcript is saved.
+            self._closing = True
+            self.button.state(["disabled"])
+            if s.state == "recording":
+                threading.Thread(target=s.stop, name="stopper", daemon=True).start()
+            return
         self.root.destroy()
 
 

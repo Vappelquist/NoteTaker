@@ -82,7 +82,7 @@ class RecordingSession:
         self._worker = TranscriptionWorker(self._transcriber, writer, self._sr)
         self._chunker = Chunker(self._sr)
         self.state = "recording"
-        keep_awake(True)
+        self._start_keep_awake()
         try:
             self._source.start(self._on_audio, self._on_error)
         except Exception as e:
@@ -97,23 +97,50 @@ class RecordingSession:
                 return self.meeting
             self.state = "finishing"
             try:
-                self._source.stop()
-            except Exception:
-                pass
-            with self._lock:
-                rest = self._chunker.flush()
-                self._wav.close()
-            if rest is not None:
-                self._worker.submit(rest)
-            self.meeting = update_meeting(self.meeting, status="transcribing", duration_s=self.elapsed_s)
-            self._worker.finish()
-            keep_awake(False)
-            status, err = _final_status(self._worker)
-            if self.error:
-                err = f"{self.error} {err or ''}".strip()
-            self.meeting = update_meeting(self.meeting, status=status, error=err)
-            self.state = "done"
+                try:
+                    self._source.stop()
+                except Exception:
+                    pass
+                with self._lock:
+                    rest = self._chunker.flush()
+                    self._wav.close()
+                if rest is not None:
+                    self._worker.submit(rest)
+                try:
+                    self.meeting = update_meeting(self.meeting, status="transcribing", duration_s=self.elapsed_s)
+                finally:
+                    self._worker.finish()
+                status, err = _final_status(self._worker)
+                if self.error:
+                    err = f"{self.error} {err or ''}".strip()
+                self.meeting = update_meeting(self.meeting, status=status, error=err)
+            except Exception as e:
+                # Never leave the UI stuck on "Finishing…". The audio is on disk and
+                # meeting.json still says recording/transcribing, so the next launch
+                # offers to finish it.
+                self.error = f"{self.error + ' ' if self.error else ''}Could not finish saving: {e}"
+            finally:
+                self._stop_keep_awake()
+                self.state = "done"
             return self.meeting
+
+    def _start_keep_awake(self) -> None:
+        # SetThreadExecutionState is per-thread, so one thread both sets and clears it.
+        self._awake_release = threading.Event()
+
+        def hold():
+            keep_awake(True)
+            self._awake_release.wait()
+            keep_awake(False)
+
+        self._awake_thread = threading.Thread(target=hold, name="keep-awake", daemon=True)
+        self._awake_thread.start()
+
+    def _stop_keep_awake(self) -> None:
+        if getattr(self, "_awake_thread", None):
+            self._awake_release.set()
+            self._awake_thread.join(2)
+            self._awake_thread = None
 
     # --- callbacks from the audio source ---------------------------------------
     def _on_audio(self, block: np.ndarray) -> None:
