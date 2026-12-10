@@ -14,11 +14,7 @@ def silence(sec: float) -> np.ndarray:
 
 def speechlike(sec: float) -> np.ndarray:
     """Alternating 8 s of tone and 0.8 s pauses, like sentences with breaths."""
-    parts, total = [], 0.0
-    while total < sec:
-        parts += [tone(min(8.0, sec - total))]
-        total += 8.0
-        if total < sec:
-            parts += [silence(min(0.8, sec - total))]
-            total += 0.8
-    return np.concatenate(parts)[: int(sec * SR)]
+    n = int(round(sec * SR))
+    period = tone(8.0).tolist() + silence(0.8).tolist()
+    reps = n // len(period) + 1
+    return np.array(period * reps, np.float32)[:n]
