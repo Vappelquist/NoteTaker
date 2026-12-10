@@ -3,3 +3,4 @@ __pycache__/
 *.wav
 !tests/data/*.wav
 .pytest_cache/
+.superpowers/
