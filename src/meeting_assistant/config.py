@@ -26,6 +26,7 @@ class Settings:
     language: str = "sv"
     model_size: str = "small"
     device_name: str | None = None
+    window_geometry: str | None = None  # Tk "WxH+X+Y", remembered between runs
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -40,6 +41,7 @@ def load_settings(path: Path | None = None) -> Settings:
         language=data.get("language") or defaults.language,
         model_size=data.get("model_size") or defaults.model_size,
         device_name=data.get("device_name"),
+        window_geometry=data.get("window_geometry"),
     )
 
 

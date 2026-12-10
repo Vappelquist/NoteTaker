@@ -31,3 +31,15 @@ def test_corrupt_settings_gives_defaults(tmp_path):
     p = tmp_path / "s.json"
     p.write_text("{not json", encoding="utf-8")
     assert load_settings(p).language == "sv"
+
+
+def test_settings_geometry_roundtrip(tmp_path):
+    p = tmp_path / "s.json"
+    save_settings(Settings(meetings_dir=tmp_path, window_geometry="500x700+10+20"), p)
+    assert load_settings(p).window_geometry == "500x700+10+20"
+
+
+def test_settings_without_geometry_loads(tmp_path):
+    p = tmp_path / "s.json"
+    p.write_text('{"meetings_dir": "C:/x", "language": "sv"}', encoding="utf-8")
+    assert load_settings(p).window_geometry is None
