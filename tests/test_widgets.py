@@ -6,15 +6,22 @@ from meeting_assistant import gui
 from meeting_assistant.widgets import LevelMeter, RoundButton, TimerDisplay
 
 
-@pytest.fixture
-def tk_root():
-    try:
-        root = tk.Tk()
-    except tk.TclError as e:
-        pytest.skip(f"no display: {e}")
-    root.geometry("+40+40")
+@pytest.fixture(scope="module")
+def _tk_main():
+    # One Tk interpreter per module: creating many in one process on Windows
+    # intermittently fails with "Can't find a usable tk.tcl".
+    root = tk.Tk()
+    root.withdraw()
     yield root
     root.destroy()
+
+
+@pytest.fixture
+def tk_root(_tk_main):
+    win = tk.Toplevel(_tk_main)
+    win.geometry("+40+40")
+    yield win
+    win.destroy()
 
 
 def _click(widget):
