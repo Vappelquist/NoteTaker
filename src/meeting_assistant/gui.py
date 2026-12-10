@@ -24,7 +24,7 @@ DEFAULT_MIC = "(system default)"
 LANGUAGES = {"sv": "Swedish", "en": "English", "auto": "Auto-detect (mixed)"}
 SILENT_WARN_S = 60
 LOW_DISK_BYTES = 500 * 1024 * 1024
-DEFAULT_GEOMETRY = "380x560"
+DEFAULT_W, DEFAULT_H = 380, 560
 
 
 class App:
@@ -42,12 +42,13 @@ class App:
         self._relayout_job = None
 
         root.title("Meeting Assistant")
-        root.minsize(MIN_W, MIN_H)
+        self.ui = root.winfo_fpixels("1i") / 96.0  # display scaling (1.25 at 125%)
+        root.minsize(self.px(MIN_W), self.px(MIN_H))
         geom = self.settings.window_geometry
         if geom and geometry_on_screen(geom, root.winfo_screenwidth(), root.winfo_screenheight()):
             root.geometry(geom)
         else:
-            root.geometry(DEFAULT_GEOMETRY)
+            root.geometry(f"{self.px(DEFAULT_W)}x{self.px(DEFAULT_H)}")
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         apply_dark_theme(root)
         self._build_menu()
@@ -59,13 +60,17 @@ class App:
         root.after(300, self._offer_recovery)
         root.after(150, self._tick)
 
+    def px(self, n: float) -> int:
+        """Convert a size designed at 96 dpi to real pixels on this display."""
+        return round(n * getattr(self, "ui", 1.0))
+
     # --- view ------------------------------------------------------------------------
     def _build_view(self):
         root = self.root
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
 
-        strip = ttk.Frame(root, style="Strip.TFrame", padding=(14, 6))
+        strip = ttk.Frame(root, style="Strip.TFrame", padding=(self.px(14), self.px(6)))
         strip.grid(row=0, column=0, sticky="we")
         ttk.Label(strip, text="MEETING ASSISTANT", style="Strip.TLabel").pack(side="left")
         gear = ttk.Label(strip, text="⚙", style="Gear.TLabel", cursor="hand2")
@@ -73,7 +78,7 @@ class App:
         gear.bind("<Button-1>", lambda e: self.settings_menu.tk_popup(e.x_root, e.y_root))
         self.gear = gear
 
-        body = ttk.Frame(root, padding=(22, 16, 22, 16))
+        body = ttk.Frame(root, padding=(self.px(22), self.px(16), self.px(22), self.px(16)))
         body.grid(row=1, column=0, sticky="nsew")
         self.body = body
 
@@ -82,11 +87,11 @@ class App:
         ttk.Label(self.fields, text="TITLE", style="Field.TLabel").pack(anchor="w")
         self.title_var = tk.StringVar()
         self.title_entry = ttk.Entry(self.fields, textvariable=self.title_var, font=(FONT, 11))
-        self.title_entry.pack(fill="x", pady=(3, 12))
+        self.title_entry.pack(fill="x", pady=(self.px(3), self.px(12)))
         ttk.Label(self.fields, text="MICROPHONE", style="Field.TLabel").pack(anchor="w")
         self.mic_var = tk.StringVar()
         self.mic_box = ttk.Combobox(self.fields, textvariable=self.mic_var, state="readonly", font=(FONT, 11))
-        self.mic_box.pack(fill="x", pady=(3, 0))
+        self.mic_box.pack(fill="x", pady=(self.px(3), 0))
         self.mic_box.bind("<Button-1>", lambda e: self._refresh_mics())
         self._refresh_mics()
 
@@ -96,9 +101,9 @@ class App:
         self.rec.rowconfigure(0, weight=1)
         self.rec.rowconfigure(4, weight=1)
         self.timer = TimerDisplay(self.rec)
-        self.timer.grid(row=1, column=0, pady=(0, 6))
+        self.timer.grid(row=1, column=0, pady=(0, self.px(6)))
         self.meter = LevelMeter(self.rec)
-        self.meter.grid(row=2, column=0, pady=(4, 18))
+        self.meter.grid(row=2, column=0, pady=(self.px(4), self.px(18)))
         self.button = RoundButton(self.rec, command=self.toggle)
         self.button.grid(row=3, column=0)
 
@@ -109,7 +114,7 @@ class App:
         self.hint = ttk.Label(
             self.info, text="Keep the laptop lid open while recording", style="Hint.TLabel", anchor="center"
         )
-        self.hint.pack(fill="x", pady=(4, 0))
+        self.hint.pack(fill="x", pady=(self.px(4), 0))
 
     def _window_size(self) -> tuple[int, int]:
         self.root.update_idletasks()
@@ -124,7 +129,7 @@ class App:
 
     def relayout(self, width: int, height: int) -> Layout:
         self._relayout_job = None
-        lay = compute_layout(width, height)
+        lay = compute_layout(width / self.ui, height / self.ui)  # in 96-dpi units
         if self._layout is None or lay.mode != self._layout.mode:
             for w in (self.fields, self.rec, self.info):
                 w.grid_forget()
@@ -136,13 +141,13 @@ class App:
                 b.columnconfigure(0, weight=1)
                 b.rowconfigure(1, weight=1)
                 self.fields.grid(row=0, column=0, sticky="we")
-                self.rec.grid(row=1, column=0, sticky="nsew", pady=(8, 8))
+                self.rec.grid(row=1, column=0, sticky="nsew", pady=(self.px(8), self.px(8)))
                 self.info.grid(row=2, column=0, sticky="we")
                 self.status.configure(justify="center", anchor="center")
                 self.hint.configure(anchor="center")
             else:
                 b.columnconfigure(0, weight=2)
-                b.columnconfigure(1, minsize=28)  # gutter
+                b.columnconfigure(1, minsize=self.px(28))  # gutter
                 b.columnconfigure(2, weight=3)
                 b.rowconfigure(1, weight=1)
                 self.fields.grid(row=0, column=0, sticky="nwe")
@@ -150,10 +155,10 @@ class App:
                 self.rec.grid(row=0, column=2, rowspan=2, sticky="nsew")
                 self.status.configure(justify="left", anchor="w")
                 self.hint.configure(anchor="w")
-        self.button.set_scale(lay.scale)
-        self.timer.set_scale(lay.scale)
-        self.meter.set_scale(lay.scale)
-        info_w = (lay.left_width if lay.mode == "wide" else width) - 44
+        self.button.set_scale(lay.scale * self.ui)
+        self.timer.set_scale(lay.scale * self.ui)
+        self.meter.set_scale(lay.scale * self.ui)
+        info_w = self.px(lay.left_width if lay.mode == "wide" else width / self.ui) - self.px(44)
         self.status.configure(wraplength=max(200, info_w))
         self._layout = lay
         return lay
@@ -375,7 +380,18 @@ class App:
         self.root.destroy()
 
 
+def _enable_sharp_scaling() -> None:
+    """Tell Windows we handle display scaling, so it stops bitmap-stretching (blurring) the window."""
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # system DPI aware
+    except Exception:
+        pass
+
+
 def main() -> None:
+    _enable_sharp_scaling()
     root = tk.Tk()
     App(root)
     root.mainloop()

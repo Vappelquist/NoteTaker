@@ -111,3 +111,12 @@ def test_relayout_wide_scales_widgets(tk_root, monkeypatch, tmp_path):
     app.relayout(1400, 900)
     tk_root.update_idletasks()
     assert int(app.button["width"]) > small
+
+
+def test_relayout_respects_display_scaling(tk_root, monkeypatch, tmp_path):
+    app = make_app(tk_root, monkeypatch, tmp_path)
+    app.ui = 1.25  # 125% Windows display scaling
+    lay = app.relayout(1250, 750)  # = 1000x600 at 96 dpi
+    tk_root.update_idletasks()
+    assert lay.mode == "wide" and lay.left_width == 400
+    assert int(app.button["width"]) >= round((74 + 24) * lay.scale * 1.25) - 1

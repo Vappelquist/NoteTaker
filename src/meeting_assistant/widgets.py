@@ -257,11 +257,8 @@ class LevelMeter(tk.Canvas):
                 color = p["amber"] if i >= self.N - 3 else p["green"]
             else:
                 color = p["unlit"]
-            r = bar / 2
-            # rounded bar: a rectangle with round caps
-            self.create_rectangle(x, h - bh + r, x + bar, h - r, fill=color, width=0)
-            self.create_oval(x, h - bh, x + bar, h - bh + 2 * r, fill=color, width=0)
-            self.create_oval(x, h - 2 * r, x + bar, h, fill=color, width=0)
+            # plain bars: Tk canvas has no anti-aliasing, so round caps look lumpy
+            self.create_rectangle(round(x), round(h - bh), round(x + bar), round(h), fill=color, width=0)
 
 
 class TimerDisplay(tk.Canvas):
